@@ -6091,7 +6091,7 @@ function commitOcc() {
     } else {
       // a fine window cell: its occupation cell takes the value of the window cell at its centre
       const k = 1 << -d, ox = gx >> -d, oy = gy >> -d, cxw = ox * k + (k >> 1) - win.cx0, cyw = oy * k + (k >> 1) - win.cy0;
-      const j = cyw >= 0 && cyw < H && cxw >= 0 && cxw < W ? cyw * W + cxw : i;
+      const j = (cyw >= 0 && cyw < H && cxw >= 0 && cxw < W && occ[cyw * W + cxw]) ? cyw * W + cxw : i;
       put(ox, oy, occ[j]);
     }
   }
