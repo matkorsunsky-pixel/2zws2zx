@@ -5952,20 +5952,15 @@ let occ = null, occ0 = null, occWin0 = null, occStore = new Map(), occAny = fals
 // the state a cell gets when it passes from one owner to another
 function occNext(c, from, to) {
   if (from === to) return c;
-  // on a scenario map it needs no mark: whose land it is comes from the scenario's map at every zoom
-  if (vsrc) return 0;
-  if (!from || !to || !atWar(from, to)) return 0;     // painted by hand, or taken from no one: plain land
-  const core = c && c < OCC_PLAIN ? c : from;          // whose land it was before the war
+  if (!from || !to || !atWar(from, to)) return 0;
+  const core = c && c < OCC_PLAIN ? c : from;
   occAny = true;
-  return to === core ? 0 : core;                      // won back: the owner's own colour again
+  return to === core ? 0 : core;
 }
-// OCC_PLAIN: shown in the owner's own colour whatever the map says (painted by hand on a scenario map)
 const OCC_PLAIN = 254;
-// pairs (holder, old owner) settled by a peace on a scenario map: such land is the holder's own from then on
 let settled = new Set();
 const settledArr = new Uint8Array(65536);
 function syncSettled() { settledArr.fill(0); for (const k of settled) settledArr[k] = 1; }
-// the scenario map's owner of every window cell, read from the same tiles the territory starts from
 let srcWin = null, srcWinKey = '';
 function getSrcWin() {
   if (!vsrc || !geoStore || !win) return null;
@@ -5985,15 +5980,19 @@ function getSrcWin() {
   }
   return srcWin;
 }
-// whose land a cell was, if its present owner holds it as occupied land; 0 = shown in the owner's own colour
 function occStateAt(i, sw) {
   const o = own[i];
   if (!o) return 0;
-  if (sw) { const c = sw[i]; return !c || c === o || occ[i] === OCC_PLAIN || settledArr[(o << 8) | c] ? 0 : c; }
-  const v = occ[i];
-  return v && v < OCC_PLAIN && v !== o ? v : 0;
+  const v = occ ? occ[i] : 0;
+  if (v === OCC_PLAIN) return 0;
+  if (v && v < OCC_PLAIN && v !== o && !settledArr[(o << 8) | v]) return v;
+  if (sw) {
+    const c = sw[i];
+    return !c || c === o || settledArr[(o << 8) | c] ? 0 : c;
+  }
+  return 0;
 }
-let occBox = null;                   // [x0, y0, x1, y1) around every occupied or liberated cell of the window
+let occBox = null;
 function occGrow(i) {
   const x = i % W, y = (i - x) / W, b = occBox;
   if (!b) occBox = [x, y, x + 1, y + 1];
@@ -6006,24 +6005,48 @@ function occScan() {
 }
 const occTrack = (i, from, to) => { const v = occNext(occ[i], from, to); occ[i] = v; if (v) occGrow(i); };
 function occNew() { occ = new Uint8Array(W * H); occ0 = new Uint8Array(W * H); occWin0 = null; occBox = null; }
-// the window's occupation, read from the tiles (centre of each window cell)
 function loadOcc() {
   occNew();
   if (!geoStore || !win) return;
   if (occStore.size) {
-    const L = win.L, d = OCC_L - L, nO = worldCells(OCC_L), half = d > 0 ? 1 << (d - 1) : 0;
-    for (let y = 0; y < H; y++) {
-      const gy = win.cy0 + y, oy = d >= 0 ? gy * (1 << d) + half : gy >> -d;
-      if (oy < 0 || oy >= nO) continue;
-      const ty = oy >> 8, ry = (oy & 255) << 8;
-      let lastTx = -1, tile = null;
-      for (let x = 0, i = y * W; x < W; x++, i++) {
-        const gx = win.cx0 + x;
-        let ox = d >= 0 ? gx * (1 << d) + half : gx >> -d;
-        ox = ((ox % nO) + nO) % nO;
-        const tx = ox >> 8;
-        if (tx !== lastTx) { lastTx = tx; tile = occStore.get(tk(OCC_L, tx, ty)) || null; }
-        if (tile) occ[i] = tile[ry | (ox & 255)];
+    const L = win.L, d = OCC_L - L, nO = worldCells(OCC_L);
+    if (d <= 0) {
+      for (let y = 0; y < H; y++) {
+        const gy = win.cy0 + y, oy = gy >> -d;
+        if (oy < 0 || oy >= nO) continue;
+        const ty = oy >> 8, ry = (oy & 255) << 8;
+        let lastTx = -1, tile = null;
+        for (let x = 0, i = y * W; x < W; x++, i++) {
+          const gx = win.cx0 + x;
+          let ox = gx >> -d;
+          ox = ((ox % nO) + nO) % nO;
+          const tx = ox >> 8;
+          if (tx !== lastTx) { lastTx = tx; tile = occStore.get(tk(OCC_L, tx, ty)) || null; }
+          if (tile) occ[i] = tile[ry | (ox & 255)];
+        }
+      }
+    } else {
+      const k = 1 << d;
+      for (let y = 0; y < H; y++) {
+        const gy = win.cy0 + y, oy0 = gy * k;
+        if (oy0 < 0 || oy0 >= nO) continue;
+        const oy1 = Math.min(nO, oy0 + k);
+        for (let x = 0, i = y * W; x < W; x++, i++) {
+          const gx = win.cx0 + x, ox0 = gx * k;
+          let found = 0;
+          for (let oy = oy0; oy < oy1 && !found; oy++) {
+            const ty = oy >> 8, ry = (oy & 255) << 8;
+            for (let dx = 0; dx < k; dx++) {
+              const ox = (((ox0 + dx) % nO) + nO) % nO;
+              const tile = occStore.get(tk(OCC_L, ox >> 8, ty));
+              if (tile) {
+                const val = tile[ry | (ox & 255)];
+                if (val && val < OCC_PLAIN) { found = val; break; }
+              }
+            }
+          }
+          if (found) occ[i] = found;
+        }
       }
     }
   }
@@ -6091,7 +6114,7 @@ function hsl2rgb([h, s, l]) {
   return [Math.round((r + m) * 255), Math.round((g + m) * 255), Math.round((b + m) * 255)];
 }
 // grey countries have no hue to make vivid: they get lighter instead
-const occShade = c => { const [h, s, l] = rgb2hsl(c); return s < .12 ? hsl2rgb([h, s, Math.min(.82, l + .22)]) : hsl2rgb([h, Math.min(1, s * 1.6 + .25), clamp(l * 1.08 + .04, .42, .62)]); };
+const occShade = c => { const [h, s, l] = rgb2hsl(c); return s < .12 ? hsl2rgb([h, s, Math.min(.88, l + .28)]) : hsl2rgb([h, Math.min(1, s * 1.25 + .15), clamp(l * 1.32 + .12, .56, .78)]); };
 const libShade = c => { const [h, s, l] = rgb2hsl(c); return hsl2rgb([h, Math.min(1, s * 1.05), l * .62]); };
 
 // countries in the same alliance never fight each other
